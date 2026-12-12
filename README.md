@@ -102,7 +102,7 @@ PowerQuota/
 
 ### Prerequisites
 - Windows 10 (Build 19041+) or Windows 11
-- [.NET 10.0 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [.NET 11.0 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)
 - [PowerToys](https://github.com/microsoft/PowerToys) (with Command Palette enabled)
 - **Windows Developer Mode**: Must be enabled (**Settings** → **System** → **Advanced** → **Developer Mode**, or **System** → **For developers**) or run registration with Administrator privileges to install unpacked development packages.
 
