@@ -173,50 +173,37 @@ public class GeminiProvider : IProviderAdapter
         // per-model retrieveUserQuota (which lacks window metadata) if neither summary endpoint returns a Gemini window.
         if (!HasGeminiWindow(snapshot.Windows))
         {
-            await TryPrependGeminiWindowsFromSummaryAsync(
-                () => SendAuthorizedPostSingleUrlAsync(FallbackRetrieveQuotaSummaryUrl),
-                snapshot,
-                planName,
-                account).ConfigureAwait(false);
+            await TryPrependGeminiWindowsAsync(snapshot, async () =>
+            {
+                var fallbackJson = await SendAuthorizedPostSingleUrlAsync(FallbackRetrieveQuotaSummaryUrl).ConfigureAwait(false);
+                return ParseUsage(fallbackJson, planName, account).Windows.Where(IsGeminiWindow);
+            }).ConfigureAwait(false);
         }
 
         if (!HasGeminiWindow(snapshot.Windows))
         {
-            try
+            await TryPrependGeminiWindowsAsync(snapshot, async () =>
             {
                 var perModelJson = await SendAuthorizedPostWithFallbackAsync(PrimaryRetrieveQuotaUrl, FallbackRetrieveQuotaUrl).ConfigureAwait(false);
-                if (ParseGeminiQuotaFromBuckets(perModelJson) is { } quotaWindow)
-                {
-                    snapshot.Windows.Insert(0, quotaWindow);
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                throw;
-            }
-            catch
-            {
-                // Non-fatal: keep whatever windows were already parsed
-            }
+                return ParseGeminiQuotaFromBuckets(perModelJson) is { } quotaWindow
+                    ? new[] { quotaWindow }
+                    : Array.Empty<UsageWindow>();
+            }).ConfigureAwait(false);
         }
 
         return snapshot;
     }
 
-    private static async Task TryPrependGeminiWindowsFromSummaryAsync(
-        Func<Task<string>> fetchSummaryAsync,
+    private static async Task TryPrependGeminiWindowsAsync(
         UsageSnapshot snapshot,
-        string? planName,
-        AccountConfig account)
+        Func<Task<IEnumerable<UsageWindow>>> fetchWindowsAsync)
     {
         try
         {
-            var fallbackJson = await fetchSummaryAsync().ConfigureAwait(false);
-            var fallbackSnapshot = ParseUsage(fallbackJson, planName, account);
-            var geminiWindows = fallbackSnapshot.Windows.Where(IsGeminiWindow).ToList();
-            if (geminiWindows.Count > 0)
+            var windows = (await fetchWindowsAsync().ConfigureAwait(false)).ToList();
+            if (windows.Count > 0)
             {
-                snapshot.Windows.InsertRange(0, geminiWindows);
+                snapshot.Windows.InsertRange(0, windows);
             }
         }
         catch (UnauthorizedAccessException)
@@ -225,7 +212,7 @@ public class GeminiProvider : IProviderAdapter
         }
         catch
         {
-            // Non-fatal: fall through to per-model fallback
+            // Non-fatal: keep whatever windows were already parsed
         }
     }
 
