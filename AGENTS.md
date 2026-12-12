@@ -86,6 +86,10 @@ through an intermediate server.
 Priority and Status are tracked as fields on the GitHub Project, not as labels or
 in-body text — see `docs/ISSUE_PRIORITY.md` for the scheme and the `gh project` commands.
 
+## Branch & CI workflow
+
+Never push or commit directly to `main`. Always work on a feature/fix branch, open a pull request targeting `main`, and wait for all required CI checks (`Build & Test` in `.github/workflows/ci.yml`) to pass before merging.
+
 ## Pull requests & GitHub CLI
 
 When creating or editing PRs with `gh pr create` / `gh pr edit` from
