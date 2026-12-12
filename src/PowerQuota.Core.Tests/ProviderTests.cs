@@ -1536,7 +1536,9 @@ public class ProviderTests
 
         var snapshot = await provider.FetchAsync(account, vault, client);
         Assert.NotNull(snapshot);
-        Assert.Equal(2, handler.ReturnedContents.Count);
+        // At minimum loadCodeAssist + retrieveUserQuotaSummary; an extra token refresh request may also occur
+        // if the host machine has an expired Antigravity credential in Windows Credential Manager.
+        Assert.InRange(handler.ReturnedContents.Count, 2, 3);
         Assert.All(handler.ReturnedContents, c => Assert.True(c.IsDisposed));
     }
 
@@ -1568,7 +1570,9 @@ public class ProviderTests
 
         var snapshot = await provider.FetchAsync(account, vault, client);
         Assert.NotNull(snapshot);
-        Assert.Equal(2, handler.ReturnedContents.Count);
+        // At minimum loadCodeAssist + retrieveUserQuotaSummary; an extra token refresh request may also occur
+        // if the host machine has an expired Antigravity credential in Windows Credential Manager.
+        Assert.InRange(handler.ReturnedContents.Count, 2, 3);
         Assert.All(handler.ReturnedContents, c => Assert.True(c.IsDisposed));
     }
 
@@ -1771,6 +1775,252 @@ public class ProviderTests
         var laterLine = accState.GetStatusLine();
         Assert.Matches(@"Rate limited, retrying in [0-5]s", laterLine);
         Assert.NotEqual(firstLine, laterLine);
+    }
+
+    [Fact]
+    public void GeminiProvider_ParseGeminiQuotaFromBuckets_ExtractsLowestGeminiRemaining_WithoutFabricatingSession()
+    {
+        var now = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var json = """
+        {
+            "buckets": [
+                {
+                    "resetTime": "2026-12-01T12:12:25Z",
+                    "modelId": "claude-opus-5-5-high",
+                    "remainingFraction": 0.2
+                },
+                {
+                    "resetTime": "2026-12-01T11:29:44Z",
+                    "modelId": "gemini-2.5-flash",
+                    "remainingFraction": 0.905
+                },
+                {
+                    "resetTime": "2026-12-01T11:29:44Z",
+                    "modelId": "gemini-3-flash",
+                    "remainingFraction": 0.85
+                },
+                {
+                    "modelId": "tab_flash_lite_preview",
+                    "remainingFraction": 1
+                }
+            ]
+        }
+        """;
+
+        var window = GeminiProvider.ParseGeminiQuotaFromBuckets(json, now);
+
+        Assert.NotNull(window);
+        Assert.Equal("Gemini", window.Label);
+        Assert.Equal(15.0f, window.UsedPercent, 1);
+        Assert.Null(window.WindowSeconds);
+        Assert.Equal("Model quota", window.ResetDescription);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T11:29:44Z"), window.ResetAt);
+    }
+
+    [Fact]
+    public void GeminiProvider_ParseGeminiQuotaFromBuckets_LabelsWeeklyWhenResetBeyondFiveHours()
+    {
+        var now = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var json = """
+        {
+            "buckets": [
+                {
+                    "resetTime": "2026-12-05T10:00:00Z",
+                    "modelId": "gemini-3-pro",
+                    "remainingFraction": 0.11
+                }
+            ]
+        }
+        """;
+
+        var window = GeminiProvider.ParseGeminiQuotaFromBuckets(json, now);
+
+        Assert.NotNull(window);
+        Assert.Equal("Weekly", window.Label);
+        Assert.Equal(89.0f, window.UsedPercent, 1);
+        Assert.Equal(7 * 24 * 3600, window.WindowSeconds);
+        Assert.Equal("Weekly quota", window.ResetDescription);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-05T10:00:00Z"), window.ResetAt);
+    }
+
+    [Fact]
+    public async Task GeminiProvider_FetchAsync_PrefersFallbackSummaryBeforeRetrieveUserQuota()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "PowerQuotaTests", Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var vault = new WindowsCredentialVault(tempDir);
+            var account = new AccountConfig { Id = "acc-gemini-summary-fallback", Provider = ProviderId.Gemini, Label = "Gemini" };
+            vault.SaveTokens(account.Id, new StoredTokens
+            {
+                AccessToken = "test-token",
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(1)
+            });
+
+            bool calledRetrieveUserQuota = false;
+            var handler = new MockHttpMessageHandler(req =>
+            {
+                var url = req.RequestUri!.ToString();
+                if (url.EndsWith(":loadCodeAssist", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"paidTier":{"id":"g1-pro-tier","name":"g1-pro-tier"}}""", System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.StartsWith("https://daily-cloudcode-pa.googleapis.com/", StringComparison.Ordinal) &&
+                    url.EndsWith(":retrieveUserQuotaSummary", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                        {
+                            "groups": [
+                                {
+                                    "displayName": "Claude and GPT models",
+                                    "buckets": [
+                                        { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1 },
+                                        { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1 }
+                                    ]
+                                }
+                            ]
+                        }
+                        """, System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.StartsWith("https://cloudcode-pa.googleapis.com/", StringComparison.Ordinal) &&
+                    url.EndsWith(":retrieveUserQuotaSummary", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                        {
+                            "groups": [
+                                {
+                                    "displayName": "Gemini Models",
+                                    "buckets": [
+                                        { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.95 },
+                                        { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.11 }
+                                    ]
+                                }
+                            ]
+                        }
+                        """, System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.EndsWith(":retrieveUserQuota", StringComparison.Ordinal))
+                {
+                    calledRetrieveUserQuota = true;
+                }
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var provider = new GeminiProvider();
+
+            var snapshot = await provider.FetchAsync(account, vault, client);
+
+            Assert.False(calledRetrieveUserQuota);
+            Assert.Equal(4, snapshot.Windows.Count);
+            Assert.Equal("Session", snapshot.Windows[0].Label);
+            Assert.Equal(5.0f, snapshot.Windows[0].UsedPercent, 1);
+            Assert.Equal("Weekly", snapshot.Windows[1].Label);
+            Assert.Equal(89.0f, snapshot.Windows[1].UsedPercent, 1);
+            Assert.Equal("Claude/GPT (Session)", snapshot.Windows[2].Label);
+            Assert.Equal("Claude/GPT (Weekly)", snapshot.Windows[3].Label);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GeminiProvider_FetchAsync_FallsBackToRetrieveUserQuotaWhenBothSummariesOmitGemini()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "PowerQuotaTests", Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var vault = new WindowsCredentialVault(tempDir);
+            var account = new AccountConfig { Id = "acc-gemini-fallback", Provider = ProviderId.Gemini, Label = "Gemini" };
+            vault.SaveTokens(account.Id, new StoredTokens
+            {
+                AccessToken = "test-token",
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(1)
+            });
+
+            var futureWithinFiveHours = DateTimeOffset.UtcNow.AddHours(2).ToString("O");
+            var handler = new MockHttpMessageHandler(req =>
+            {
+                var url = req.RequestUri!.ToString();
+                if (url.EndsWith(":loadCodeAssist", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"paidTier":{"id":"g1-pro-tier","name":"g1-pro-tier"}}""", System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.EndsWith(":retrieveUserQuotaSummary", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                        {
+                            "groups": [
+                                {
+                                    "displayName": "Claude and GPT models",
+                                    "buckets": [
+                                        { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1 },
+                                        { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1 }
+                                    ]
+                                }
+                            ]
+                        }
+                        """, System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.EndsWith(":retrieveUserQuota", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$"""
+                        {
+                            "buckets": [
+                                { "modelId": "claude-opus-5-5-high", "remainingFraction": 1 },
+                                { "modelId": "gemini-3-flash", "remainingFraction": 0.11, "resetTime": "{{futureWithinFiveHours}}" }
+                            ]
+                        }
+                        """, System.Text.Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var provider = new GeminiProvider();
+
+            var snapshot = await provider.FetchAsync(account, vault, client);
+
+            Assert.Equal("Google AI Pro", snapshot.Identity.Plan);
+            Assert.Equal(3, snapshot.Windows.Count);
+            Assert.Equal("Gemini", snapshot.Windows[0].Label);
+            Assert.Equal("Model quota", snapshot.Windows[0].ResetDescription);
+            Assert.Equal(89.0f, snapshot.Windows[0].UsedPercent, 1);
+            Assert.Equal("Claude/GPT (Session)", snapshot.Windows[1].Label);
+            Assert.Equal("Claude/GPT (Weekly)", snapshot.Windows[2].Label);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
     }
 }
 

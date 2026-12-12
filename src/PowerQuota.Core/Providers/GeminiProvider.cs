@@ -9,8 +9,10 @@ public class GeminiProvider : IProviderAdapter
 {
     private const string PrimaryLoadCodeAssistUrl = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
     private const string PrimaryRetrieveQuotaSummaryUrl = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
+    private const string PrimaryRetrieveQuotaUrl = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
     private const string FallbackLoadCodeAssistUrl = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
     private const string FallbackRetrieveQuotaSummaryUrl = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
+    private const string FallbackRetrieveQuotaUrl = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
 
     public ProviderId Id => ProviderId.Gemini;
 
@@ -164,8 +166,135 @@ public class GeminiProvider : IProviderAdapter
 
         // Step 2: Retrieve quota summary
         var quotaJson = await SendAuthorizedPostWithFallbackAsync(PrimaryRetrieveQuotaSummaryUrl, FallbackRetrieveQuotaSummaryUrl).ConfigureAwait(false);
+        var snapshot = ParseUsage(quotaJson, planName, account);
 
-        return ParseUsage(quotaJson, planName, account);
+        // daily-cloudcode-pa may omit the Gemini group from retrieveUserQuotaSummary and only return 3P (Claude/GPT) buckets.
+        // Try the prod summary endpoint first because it includes explicit 5h/weekly window metadata; only fall back to
+        // per-model retrieveUserQuota (which lacks window metadata) if neither summary endpoint returns a Gemini window.
+        if (!HasGeminiWindow(snapshot.Windows))
+        {
+            await TryPrependGeminiWindowsAsync(snapshot, async () =>
+            {
+                var fallbackJson = await SendAuthorizedPostSingleUrlAsync(FallbackRetrieveQuotaSummaryUrl).ConfigureAwait(false);
+                return ParseUsage(fallbackJson, planName, account).Windows.Where(IsGeminiWindow);
+            }).ConfigureAwait(false);
+        }
+
+        if (!HasGeminiWindow(snapshot.Windows))
+        {
+            await TryPrependGeminiWindowsAsync(snapshot, async () =>
+            {
+                var perModelJson = await SendAuthorizedPostWithFallbackAsync(PrimaryRetrieveQuotaUrl, FallbackRetrieveQuotaUrl).ConfigureAwait(false);
+                return ParseGeminiQuotaFromBuckets(perModelJson) is { } quotaWindow
+                    ? new[] { quotaWindow }
+                    : Array.Empty<UsageWindow>();
+            }).ConfigureAwait(false);
+        }
+
+        return snapshot;
+    }
+
+    private static async Task TryPrependGeminiWindowsAsync(
+        UsageSnapshot snapshot,
+        Func<Task<IEnumerable<UsageWindow>>> fetchWindowsAsync)
+    {
+        try
+        {
+            var windows = (await fetchWindowsAsync().ConfigureAwait(false)).ToList();
+            if (windows.Count > 0)
+            {
+                snapshot.Windows.InsertRange(0, windows);
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Non-fatal: keep whatever windows were already parsed
+        }
+    }
+
+    private static bool IsGeminiWindow(UsageWindow window) =>
+        !window.Label.StartsWith("Claude/GPT", StringComparison.OrdinalIgnoreCase) &&
+        !window.Label.StartsWith("Claude", StringComparison.OrdinalIgnoreCase) &&
+        !window.Label.StartsWith("GPT", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasGeminiWindow(IEnumerable<UsageWindow> windows) =>
+        windows.Any(IsGeminiWindow);
+
+    /// <summary>
+    /// Extracts the most constrained Gemini quota from a <c>v1internal:retrieveUserQuota</c>
+    /// per-model response when <c>retrieveUserQuotaSummary</c> omits the Gemini group.
+    /// </summary>
+    /// <remarks>
+    /// <c>retrieveUserQuota</c> does not include window type metadata (<c>5h</c> vs <c>weekly</c>),
+    /// so a weekly quota resetting within 5 hours is indistinguishable from a 5-hour session.
+    /// Only label as <c>Weekly</c> when <c>resetTime</c> is clearly beyond 5 hours; otherwise
+    /// report as a generic <c>Gemini</c> model quota rather than claiming a 5-hour session window.
+    /// </remarks>
+    public static UsageWindow? ParseGeminiQuotaFromBuckets(string json, DateTimeOffset? now = null)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        float? minRemaining = null;
+        DateTimeOffset? resetTime = null;
+
+        foreach (var bucket in buckets.EnumerateArray())
+        {
+            string modelId = bucket.TryGetProperty("modelId", out var mid) ? mid.GetString() ?? "" : "";
+            if (!modelId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!bucket.TryGetProperty("remainingFraction", out var rf) || rf.ValueKind != JsonValueKind.Number)
+            {
+                continue;
+            }
+
+            float remaining = rf.GetSingle();
+            DateTimeOffset? bucketReset = null;
+            if (bucket.TryGetProperty("resetTime", out var rt) && DateTimeOffset.TryParse(rt.GetString(), out var parsedRt))
+            {
+                bucketReset = parsedRt;
+            }
+
+            if (!minRemaining.HasValue || remaining < minRemaining.Value)
+            {
+                minRemaining = remaining;
+                resetTime = bucketReset;
+            }
+            else if (!resetTime.HasValue && bucketReset.HasValue)
+            {
+                resetTime = bucketReset;
+            }
+        }
+
+        if (!minRemaining.HasValue)
+        {
+            return null;
+        }
+
+        var effectiveNow = now ?? DateTimeOffset.UtcNow;
+        var timeUntilReset = resetTime.HasValue ? resetTime.Value - effectiveNow : (TimeSpan?)null;
+        bool isWeeklyWindow = timeUntilReset.HasValue
+            && timeUntilReset.Value > TimeSpan.FromHours(5) + TimeSpan.FromMinutes(5)
+            && timeUntilReset.Value <= TimeSpan.FromDays(7) + TimeSpan.FromHours(1);
+
+        return new UsageWindow
+        {
+            Label = isWeeklyWindow ? "Weekly" : "Gemini",
+            UsedPercent = Math.Clamp((1f - minRemaining.Value) * 100f, 0f, 100f),
+            ResetAt = resetTime,
+            WindowSeconds = isWeeklyWindow ? 7 * 24 * 3600 : null,
+            ResetDescription = isWeeklyWindow ? "Weekly quota" : "Model quota"
+        };
     }
 
     public Task<string?> GetSystemActiveAccountIdAsync(IReadOnlyList<AccountConfig> accounts, WindowsCredentialVault vault)
