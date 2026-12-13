@@ -262,7 +262,7 @@ public class PowerQuotaCommandProvider : CommandProvider
                         string subtitle = string.Join(" • ", subtitleParts);
 
                         string itemTitle = config.DockDisplayMode == DockDisplayMode.Bars
-                            ? GetProgressBar(percent, 8)
+                            ? window.FormatProgressBar(percent)
                             : pctLabel;
 
                         var icon = ProviderIcons.GetIcon(pid);
@@ -325,13 +325,6 @@ public class PowerQuotaCommandProvider : CommandProvider
         }
 
         return bands.ToArray();
-    }
-
-    private static string GetProgressBar(float percent, int totalBlocks = 8)
-    {
-        int filled = (int)Math.Round((percent / 100f) * totalBlocks);
-        filled = Math.Clamp(filled, 0, totalBlocks);
-        return new string('▰', filled) + new string('▱', totalBlocks - filled);
     }
 
     public override ICommandItem? GetCommandItem(string id)
