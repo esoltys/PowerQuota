@@ -29,7 +29,7 @@ public class UsageWindow
     /// Returns the number of progress bar segments suited to this window's duration:
     /// 5 for 5-hour blocks (1 per hour), 7 for weekly windows (1 per day), and 8 otherwise.
     /// </summary>
-    public int GetPreferredBarCount(DateTimeOffset? now = null)
+    public int GetPreferredBarCount()
     {
         if (WindowSeconds is { } seconds)
         {
@@ -58,7 +58,7 @@ public class UsageWindow
 
         if (ResetAt is { } resetAt)
         {
-            var remaining = resetAt - (now ?? DateTimeOffset.UtcNow);
+            var remaining = resetAt - DateTimeOffset.UtcNow;
             if (remaining.TotalSeconds > 0 && remaining.TotalSeconds <= FiveHoursSeconds + WindowDurationToleranceSeconds)
             {
                 return 5;
@@ -72,9 +72,9 @@ public class UsageWindow
     /// Formats a visual progress bar (using '▰' and '▱') for the given percentage (0–100),
     /// sized to <see cref="GetPreferredBarCount"/>.
     /// </summary>
-    public string FormatProgressBar(float percent, DateTimeOffset? now = null)
+    public string FormatProgressBar(float percent)
     {
-        int totalBlocks = GetPreferredBarCount(now);
+        int totalBlocks = GetPreferredBarCount();
         float clamped = float.IsNaN(percent) ? 0f : Math.Clamp(percent, 0f, 100f);
         int filled = (int)Math.Round((clamped / 100f) * totalBlocks);
         filled = Math.Clamp(filled, 0, totalBlocks);

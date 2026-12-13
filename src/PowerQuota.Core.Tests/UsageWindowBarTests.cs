@@ -61,7 +61,7 @@ public class UsageWindowBarTests : IDisposable
     [Fact]
     public void GetPreferredBarCount_InfersFiveBarsFromResetAt_WhenDurationAndLabelAreGeneric()
     {
-        var now = new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
+        var now = DateTimeOffset.UtcNow;
 
         var geminiFiveHour = new UsageWindow
         {
@@ -70,8 +70,8 @@ public class UsageWindowBarTests : IDisposable
             WindowSeconds = null,
             ResetAt = now.AddHours(4).AddMinutes(37)
         };
-        Assert.Equal(5, geminiFiveHour.GetPreferredBarCount(now));
-        Assert.Equal("▱▱▱▱▱", geminiFiveHour.FormatProgressBar(0f, now));
+        Assert.Equal(5, geminiFiveHour.GetPreferredBarCount());
+        Assert.Equal("▱▱▱▱▱", geminiFiveHour.FormatProgressBar(0f));
 
         var genericMultiDay = new UsageWindow
         {
@@ -79,7 +79,7 @@ public class UsageWindowBarTests : IDisposable
             WindowSeconds = null,
             ResetAt = now.AddDays(3)
         };
-        Assert.Equal(8, genericMultiDay.GetPreferredBarCount(now));
+        Assert.Equal(8, genericMultiDay.GetPreferredBarCount());
 
         // Explicit weekly WindowSeconds still yields 7 bars even when <5h remains before reset
         var weeklyEndingSoon = new UsageWindow
@@ -88,7 +88,7 @@ public class UsageWindowBarTests : IDisposable
             WindowSeconds = 7 * 24 * 3600,
             ResetAt = now.AddHours(2)
         };
-        Assert.Equal(7, weeklyEndingSoon.GetPreferredBarCount(now));
+        Assert.Equal(7, weeklyEndingSoon.GetPreferredBarCount());
     }
 
     [Theory]
