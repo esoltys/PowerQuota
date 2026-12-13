@@ -44,6 +44,7 @@ public class UsageWindowBarTests : IDisposable
     [InlineData(null, "Weekly", 7)]
     [InlineData(null, "Sonnet (7d)", 7)]
     [InlineData(null, "Minimax (5h)", 5)]
+    [InlineData(null, "Session", 5)]
     [InlineData(null, "Usage", 8)]
     [InlineData(null, "", 8)]
     public void GetPreferredBarCount_ReturnsExpectedCount(long? windowSeconds, string label, int expectedBars)
@@ -55,6 +56,39 @@ public class UsageWindowBarTests : IDisposable
         };
 
         Assert.Equal(expectedBars, window.GetPreferredBarCount());
+    }
+
+    [Fact]
+    public void GetPreferredBarCount_InfersFiveBarsFromResetAt_WhenDurationAndLabelAreGeneric()
+    {
+        var now = new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
+
+        var geminiFiveHour = new UsageWindow
+        {
+            Label = "Gemini",
+            ResetDescription = "Model quota",
+            WindowSeconds = null,
+            ResetAt = now.AddHours(4).AddMinutes(37)
+        };
+        Assert.Equal(5, geminiFiveHour.GetPreferredBarCount(now));
+        Assert.Equal("▱▱▱▱▱", geminiFiveHour.FormatProgressBar(0f, now));
+
+        var genericMultiDay = new UsageWindow
+        {
+            Label = "Gemini",
+            WindowSeconds = null,
+            ResetAt = now.AddDays(3)
+        };
+        Assert.Equal(8, genericMultiDay.GetPreferredBarCount(now));
+
+        // Explicit weekly WindowSeconds still yields 7 bars even when <5h remains before reset
+        var weeklyEndingSoon = new UsageWindow
+        {
+            Label = "Weekly",
+            WindowSeconds = 7 * 24 * 3600,
+            ResetAt = now.AddHours(2)
+        };
+        Assert.Equal(7, weeklyEndingSoon.GetPreferredBarCount(now));
     }
 
     [Theory]
