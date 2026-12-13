@@ -49,6 +49,17 @@ When automating submissions or querying certification status through Partner Cen
    - Tag format: `v*` (e.g., `v1.1.0` or `v.1.1`).
    - Pushing the tag automatically triggers `.github/workflows/build-and-release.yml`.
 
+4. **Submitting to Microsoft Store via StoreBroker**:
+   - StoreBroker (`Import-Module StoreBroker`) authenticates using `STORE_TENANT_ID`, `STORE_CLIENT_ID`, and `STORE_CLIENT_SECRET` (User env vars), targeting `AppId` `9NP7BBL8695W`.
+   - **Avoid `Update-ApplicationSubmission ... -SubmissionDataPath ... -UpdateListings`**: passing a serialized submission JSON with `-UpdateListings` can strip existing Store screenshots and fail commit validation with `InvalidParameterValue: Validation error: NoScreenshotsOfAnyType`.
+   - **Recommended flow** (preserves existing Store screenshots and sets `Immediate` auto-publish):
+     1. Clone the published submission in memory with `New-ApplicationSubmission -AppId $appId -Force` (deletes any stuck pending draft and preserves `listings.*.baseListing.images`).
+     2. Set `$sub.targetPublishMode = "Immediate"` (otherwise it inherits `"Manual"` from the previous submission and waits for a manual Publish click after certification).
+     3. Update `$sub.listings.'en-us'.baseListing.releaseNotes`.
+     4. Compress `artifacts/PowerQuota_<Version>_Store.msixbundle` to a `.zip` file (`Compress-Archive`), and append the pending package entry (`fileName`, `fileStatus = "PendingUpload"`, `minimumDirectXVersion = "None"`, `minimumSystemRam = "None"`) to `$sub.applicationPackages`.
+     5. Call `Set-ApplicationSubmission -AppId $appId -UpdatedSubmission $sub`, upload the `.zip` with `Upload-ApplicationSubmissionPackage -PackagePath $zipPath -UploadUrl $updated.fileUploadUrl`, and commit with `Complete-ApplicationSubmission -AppId $appId -SubmissionId $updated.id`.
+     6. Verify with `Get-ApplicationSubmissionStatus` (`CommitStarted` with `errors: []`). Note that Partner Center's web dashboard may still show "Draft" briefly until backend ingestion enters certification.
+
 ---
 
 ## Store Install Stuck on "Retry"
