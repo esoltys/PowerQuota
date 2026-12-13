@@ -20,6 +20,57 @@ public class UsageWindow
     [JsonPropertyName("reset_description")]
     public string? ResetDescription { get; set; }
 
+    private const long FiveHoursSeconds = 5 * 3600;
+    private const long SevenDaysSeconds = 7 * 24 * 3600;
+    private const long WindowDurationToleranceSeconds = 60;
+    private const int DefaultBarCount = 8;
+
+    /// <summary>
+    /// Returns the number of progress bar segments suited to this window's duration:
+    /// 5 for 5-hour blocks (1 per hour), 7 for weekly windows (1 per day), and 8 otherwise.
+    /// </summary>
+    public int GetPreferredBarCount()
+    {
+        if (WindowSeconds is { } seconds)
+        {
+            if (Math.Abs(seconds - FiveHoursSeconds) <= WindowDurationToleranceSeconds)
+            {
+                return 5;
+            }
+            if (Math.Abs(seconds - SevenDaysSeconds) <= WindowDurationToleranceSeconds)
+            {
+                return 7;
+            }
+            return DefaultBarCount;
+        }
+
+        if (Label.Contains("Weekly", StringComparison.OrdinalIgnoreCase)
+            || Label.Contains("7d", StringComparison.OrdinalIgnoreCase))
+        {
+            return 7;
+        }
+
+        if (Label.Contains("5h", StringComparison.OrdinalIgnoreCase))
+        {
+            return 5;
+        }
+
+        return DefaultBarCount;
+    }
+
+    /// <summary>
+    /// Formats a visual progress bar (using '▰' and '▱') for the given percentage (0–100),
+    /// sized to <see cref="GetPreferredBarCount"/>.
+    /// </summary>
+    public string FormatProgressBar(float percent)
+    {
+        int totalBlocks = GetPreferredBarCount();
+        float clamped = float.IsNaN(percent) ? 0f : Math.Clamp(percent, 0f, 100f);
+        int filled = (int)Math.Round((clamped / 100f) * totalBlocks);
+        filled = Math.Clamp(filled, 0, totalBlocks);
+        return new string('▰', filled) + new string('▱', totalBlocks - filled);
+    }
+
     public string FormatResetText(bool showRelative = true)
     {
         if (!ResetAt.HasValue) return string.Empty;

@@ -96,7 +96,7 @@ public class ProviderDetailsPage : ListPage
                     string subtitle = string.Join(" • ", subtitleParts);
 
                     string itemTitle = config.DockDisplayMode == DockDisplayMode.Bars
-                        ? GetProgressBar(percent, 8)
+                        ? window.FormatProgressBar(percent)
                         : pctLabel;
 
                     var icon = ProviderIcons.GetIcon(_provider);
@@ -257,13 +257,6 @@ public class ProviderDetailsPage : ListPage
         return cost.Limit is { } limit
             ? $"{cost.Used:N2} / {limit:N2} {cost.Units}"
             : $"{cost.Used:N2} {cost.Units}";
-    }
-
-    private static string GetProgressBar(float percent, int totalBlocks = 6)
-    {
-        int filled = (int)Math.Round((percent / 100f) * totalBlocks);
-        filled = Math.Clamp(filled, 0, totalBlocks);
-        return new string('▰', filled) + new string('▱', totalBlocks - filled);
     }
 }
 
