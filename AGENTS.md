@@ -88,7 +88,7 @@ in-body text — see `docs/ISSUE_PRIORITY.md` for the scheme and the `gh project
 
 ## Branch & CI workflow
 
-Never push or commit directly to `main`. Always work on a feature/fix branch, open a pull request targeting `main`, and wait for all required CI checks (`Build & Test` in `.github/workflows/ci.yml`) to pass before merging.
+Never push or commit directly to `main`. Always work on a feature/fix branch, open a pull request targeting `main`, and wait for **every** CI check on the PR (`Build & Test` in `.github/workflows/ci.yml`, plus any others) to finish and pass via `gh pr checks <pr> --watch` before calling `gh pr merge <pr>`. NEVER use `gh pr merge --auto` — it only waits for required checks in branch protection/rulesets and can merge while other checks are still pending.
 
 ## Pull requests & GitHub CLI
 
